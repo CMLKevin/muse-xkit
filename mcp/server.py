@@ -20,6 +20,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 XKIT = os.path.join(ROOT, "scripts", "xkit.py")
 VERSION = "2.9.0"
 MAX_OUTPUT = 100_000  # chars returned to the client per tool call
+MAX_MESSAGE = 1_000_000  # max Content-Length frame accepted on stdin (bytes)
 
 # name -> (description, inputSchema properties, required, argv builder, timeout)
 def _clamp(value, lo, hi, default):
@@ -33,6 +34,15 @@ def _str(value):
     return value if isinstance(value, str) else ""
 
 
+def _watch_argv(a):
+    kws = [k for k in (a.get("keywords") or [])
+           if isinstance(k, str) and k.strip()][:10]
+    if not kws:
+        raise ValueError("keywords must contain at least one non-empty string")
+    return (["watch", "--count", str(_clamp(a.get("count"), 1, 50, 20)), "--"]
+            + kws, None)
+
+
 TOOLS = {
     "xkit_status": (
         "Probe every xkit channel and return the health matrix.",
@@ -43,25 +53,27 @@ TOOLS = {
         "links listed separately) from its URL or numeric id.",
         {"url": {"type": "string", "description": "x.com post URL or tweet id"}},
         ["url"],
-        lambda a: (["read", _str(a.get("url"))], None), 120),
+        lambda a: (["read", "--", _str(a.get("url"))], None), 120),
     "xkit_comments": (
         "Read a post's thread and replies (cursor paging).",
         {"url": {"type": "string"},
          "count": {"type": "integer", "description": "max replies (default 20)"},
          "pages": {"type": "integer", "description": "max pages (default 5)"}},
         ["url"],
-        lambda a: (["comments", _str(a.get("url")),
+        lambda a: (["comments",
                     "--count", str(_clamp(a.get("count"), 1, 200, 20)),
-                    "--pages", str(_clamp(a.get("pages"), 1, 20, 5))], None), 240),
+                    "--pages", str(_clamp(a.get("pages"), 1, 20, 5)),
+                    "--", _str(a.get("url"))], None), 240),
     "xkit_scrape": (
         "Scrape an account's recent posts (timeline) by handle.",
         {"handle": {"type": "string"},
          "count": {"type": "integer", "description": "max posts (default 20)"},
          "include_replies": {"type": "boolean"}},
         ["handle"],
-        lambda a: (["scrape", _str(a.get("handle")),
+        lambda a: (["scrape",
                     "--count", str(_clamp(a.get("count"), 1, 200, 20))]
-                   + (["--include-replies"] if a.get("include_replies") else []),
+                   + (["--include-replies"] if a.get("include_replies") else [])
+                   + ["--", _str(a.get("handle"))],
                    None), 300),
     "xkit_search": (
         "Search X by keyword across seven free legs in parallel, merged "
@@ -69,8 +81,9 @@ TOOLS = {
         {"query": {"type": "string"},
          "count": {"type": "integer", "description": "target result count (default 10)"}},
         ["query"],
-        lambda a: (["search", _str(a.get("query")),
-                    "--count", str(_clamp(a.get("count"), 1, 50, 10))], None), 300),
+        lambda a: (["search",
+                    "--count", str(_clamp(a.get("count"), 1, 50, 10)),
+                    "--", _str(a.get("query"))], None), 300),
     "xkit_trends": (
         "X trending topics with volumes and rank deltas; region is a "
         "trends24 slug like 'japan' (empty = worldwide).",
@@ -78,7 +91,7 @@ TOOLS = {
          "count": {"type": "integer", "description": "max trends (default 20)"}},
         [],
         lambda a: (["trends", "--count", str(_clamp(a.get("count"), 1, 50, 20))]
-                   + (["--region", _str(a.get("region"))]
+                   + ([f"--region={_str(a.get('region'))}"]
                       if _str(a.get("region")) else []), None), 180),
     "xkit_hot": (
         "Chinese-platform hot list (weibo/zhihu/bilibili-hot-search/"
@@ -86,46 +99,47 @@ TOOLS = {
         {"platform": {"type": "string"},
          "count": {"type": "integer", "description": "max items (default 20)"}},
         [],
-        lambda a: (["hot", _str(a.get("platform")) or "weibo",
-                    "--count", str(_clamp(a.get("count"), 1, 50, 20))], None), 120),
+        lambda a: (["hot",
+                    "--count", str(_clamp(a.get("count"), 1, 50, 20)),
+                    "--", _str(a.get("platform")) or "weibo"], None), 120),
     "xkit_watch": (
         "Keyword velocity: post volume + engagement per keyword vs the "
         "rolling baseline (new/RISING/steady/falling).",
         {"keywords": {"type": "array", "items": {"type": "string"}},
          "count": {"type": "integer"}},
         ["keywords"],
-        lambda a: (["watch"]
-                   + [k for k in (a.get("keywords") or [])
-                      if isinstance(k, str) and k.strip()][:10]
-                   + ["--count", str(_clamp(a.get("count"), 1, 50, 20))], None), 600),
+        _watch_argv, 600),
     "xkit_user": (
         "Account profile: name, bio, follower/following/post counts, "
         "joined date, verification.",
         {"handle": {"type": "string"}}, ["handle"],
-        lambda a: (["user", _str(a.get("handle"))], None), 120),
+        lambda a: (["user", "--", _str(a.get("handle"))], None), 120),
     "xkit_followers": (
         "List an account's followers (upstream FxEmbed profile endpoint; "
         "fails loud with a fallback hint when upstream has no data).",
         {"handle": {"type": "string"},
          "count": {"type": "integer", "description": "max users (default 20)"}},
         ["handle"],
-        lambda a: (["followers", _str(a.get("handle")),
-                    "--count", str(_clamp(a.get("count"), 1, 200, 20))], None), 240),
+        lambda a: (["followers",
+                    "--count", str(_clamp(a.get("count"), 1, 200, 20)),
+                    "--", _str(a.get("handle"))], None), 240),
     "xkit_following": (
         "List accounts a user follows (same upstream caveat as followers).",
         {"handle": {"type": "string"},
          "count": {"type": "integer", "description": "max users (default 20)"}},
         ["handle"],
-        lambda a: (["following", _str(a.get("handle")),
-                    "--count", str(_clamp(a.get("count"), 1, 200, 20))], None), 240),
+        lambda a: (["following",
+                    "--count", str(_clamp(a.get("count"), 1, 200, 20)),
+                    "--", _str(a.get("handle"))], None), 240),
     "xkit_batch": (
         "Read many post links in one call (sequential, rate-limited, "
         "one failure never stops the rest).",
         {"urls": {"type": "array", "items": {"type": "string"}},
          "delay": {"type": "number", "description": "seconds between reads (default 0.5)"}},
         ["urls"],
-        lambda a: (["batch", "-", "--delay",
-                    str(max(0.0, min(10.0, float(a.get("delay") or 0.5))))],
+        lambda a: (["batch", "--delay",
+                    str(max(0.0, min(10.0, float(a.get("delay") or 0.5)))),
+                    "--", "-"],
                    "\n".join(u for u in (a.get("urls") or [])
                              if isinstance(u, str))[:50_000]), 900),
     "xkit_thread": (
@@ -133,8 +147,9 @@ TOOLS = {
         {"url": {"type": "string"},
          "count": {"type": "integer", "description": "max thread posts (default 50)"}},
         ["url"],
-        lambda a: (["thread", _str(a.get("url")),
-                    "--count", str(_clamp(a.get("count"), 1, 200, 50))], None), 180),
+        lambda a: (["thread",
+                    "--count", str(_clamp(a.get("count"), 1, 200, 50)),
+                    "--", _str(a.get("url"))], None), 180),
     "xkit_media": (
         "List photos/videos of a post, or of an account's recent media "
         "posts (target = post URL/id or @handle). Listing only over MCP; "
@@ -142,15 +157,17 @@ TOOLS = {
         {"target": {"type": "string"},
          "count": {"type": "integer", "description": "max posts for handle mode (default 20)"}},
         ["target"],
-        lambda a: (["media", _str(a.get("target")),
-                    "--count", str(_clamp(a.get("count"), 1, 200, 20))], None), 300),
+        lambda a: (["media",
+                    "--count", str(_clamp(a.get("count"), 1, 200, 20)),
+                    "--", _str(a.get("target"))], None), 300),
     "xkit_search_users": (
         "Search X accounts by keyword (Nitter public instances, no login).",
         {"query": {"type": "string"},
          "count": {"type": "integer", "description": "max users (default 10)"}},
         ["query"],
-        lambda a: (["search-users", _str(a.get("query")),
-                    "--count", str(_clamp(a.get("count"), 1, 50, 10))], None), 240),
+        lambda a: (["search-users",
+                    "--count", str(_clamp(a.get("count"), 1, 50, 10)),
+                    "--", _str(a.get("query"))], None), 240),
 }
 
 
@@ -182,7 +199,7 @@ def call_tool(name, args):
     except Exception as e:
         return f"bad arguments: {e}", True
     try:
-        p = subprocess.run([sys.executable, XKIT] + argv,
+        p = subprocess.run([sys.executable, "-I", XKIT] + argv,
                            input=stdin_text, capture_output=True, text=True,
                            timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -228,20 +245,27 @@ def handle(msg):
 
 def read_message(stream):
     """Read one message: newline-delimited JSON, or Content-Length framed."""
-    line = stream.readline()
-    if not line:
-        return None
-    line = line.strip()
-    if not line:
-        return read_message(stream)
-    if line.lower().startswith(b"content-length:"):
-        length = int(line.split(b":", 1)[1])
-        while True:  # skip remaining headers
-            header = stream.readline()
-            if not header or header in (b"\r\n", b"\n"):
-                break
-        return stream.read(length)
-    return line
+    while True:
+        line = stream.readline()
+        if not line:
+            return None
+        line = line.strip()
+        if not line:
+            continue
+        if line.lower().startswith(b"content-length:"):
+            raw_len = line.split(b":", 1)[1].strip()
+            while True:  # skip remaining headers
+                header = stream.readline()
+                if not header or header in (b"\r\n", b"\n"):
+                    break
+            try:
+                length = int(raw_len)
+            except ValueError:
+                return b""
+            if length < 0 or length > MAX_MESSAGE:
+                return b""
+            return stream.read(length)
+        return line
 
 
 def main():
